@@ -1,4 +1,4 @@
-# StarDeck
+# StarDeck with Linux StreamController support
 
 StarDeck is an Elgato Stream Deck plugin for Star Citizen. Its keys show live values from the
 running game, such as speed, altitude, fuel, shields and your CrimeStat. A key press sends an action
@@ -12,14 +12,45 @@ StarDeck is a native program written in Rust, and it is light on your PC. One sm
 every Stream Deck attached to your PC at the same time, each deck with its own profile and pages. It
 uses little memory and processor time, and it needs no Node.js or other runtime.
 
-This is the source repository for the plugin. To use StarDeck, download and install it from the
-Elgato Marketplace.
+This fork adds **Flight Telemetry Deck**, a native Linux adapter for StreamController. It lets
+Linux players use the same Star Citizen telemetry, rendering, and game-action engine without
+running Elgato's software. The existing Elgato plugin and profiles still work separately.
 
-## Requirements
+This project is unofficial and independent. It is neither endorsed nor supported by Roberts
+Space Industries or Cloud Imperium Games.
+
+## Linux: Flight Telemetry Deck
+
+The x86-64 package targets the `com.core447.StreamController` Flatpak (tested with
+`1.5.0-beta.16`). StreamController owns the deck, pages, and input. Its Python plugin shares
+one native Rust engine across active controls over private pipes. No new Flatpak permissions,
+Windows helper, or Python packages are needed.
+
+1. Follow the [build and installation guide](streamcontroller/README.md), then start
+   StreamController. Add Flight Telemetry Deck actions to a separate page so your regular
+   layout stays intact. If a **Star Citizen - Telemetry Test** page is already installed,
+   select it in StreamController's page selector instead.
+2. Try **Game** and a **Gauge** using `heart_rate` or `h2_fuel`. Plugin settings include a
+   **Demo mode** to exercise displays without running the game.
+3. For live play under Wine or Proton, enable the game-side telemetry settings below. Copy
+   the in-game telemetry passphrase into **Flight Telemetry Deck** plugin settings and apply
+   it. The default local port is `2942`. The passphrase stays in memory for the current
+   StreamController session; it is not read from the Wine prefix or written into pages or logs.
+
+The Linux adapter offers 14 key actions and seven dial actions, including telemetry gauges,
+game triggers, hold-to-confirm, instrument images, and short/long taps on supported dial
+segments. It reconnects when the game or engine restarts. Elgato profiles and automatic page
+switching, the Elgato Property Inspector and Assistant, keyboard shortcuts, and strip swipes
+are not supported in StreamController. Physical hardware and a live Wine/Proton session
+have not yet been verified.
+
+## Elgato requirements
 
 - Windows 10 or later.
 - Stream Deck app 7.1 or later. The AI features need Stream Deck 8.
 - A Star Citizen build that includes the telemetry service.
+
+## Game-side telemetry setup (both hosts)
 
 The telemetry service is off by default. To turn it on, add these lines to the `user.cfg` file in
 your game installation folder:
@@ -29,10 +60,11 @@ server.game.telemetry.enabled = 1
 server.game.telemetry.trigger.actions.enabled = 1
 ```
 
-The second line lets key presses send actions to the game. StarDeck also needs the telemetry
-passphrase. By default, StarDeck reads it from your game profile. To enter it yourself, copy it in
-the game from **Options > Comms**, and paste it under **Global Plugin Settings** on any StarDeck
-key.
+The second line lets key presses send actions to the game; it is not needed for read-only
+telemetry. Restart the game and find the telemetry passphrase under **Options > Comms**. In
+Elgato's app, StarDeck reads it from your game profile by default; you can also paste it under
+**Global Plugin Settings** on any StarDeck key. In StreamController, paste it into
+**Flight Telemetry Deck** plugin settings as described above.
 
 ## What the keys do
 
@@ -69,7 +101,7 @@ Keys show the state of the game:
 The Game key's frame rate views need the game's debug statistics
 (`server.game.telemetry.debug.displayinfo=1`). Without them, the views show DEBUG OFF.
 
-## Profiles and automatic page switching
+## Elgato profiles and automatic page switching
 
 StarDeck has one profile for each Stream Deck model, named "StarDeck <model>". The models are
 Stream Deck +, + XL, XL, MK.2, Mini, Neo, Mobile, Galleon and Virtual Stream Deck. Only the Stream
@@ -114,6 +146,8 @@ This repository holds everything needed to build, test and package StarDeck:
 - **Plugin bundle** (`com.cloudimperiumgames.stardeck.sdPlugin/`): the folder that the Stream Deck
   app loads. It holds the settings pages (`propertyinspector/`), the touch strip layouts and the
   art. Code generation writes the rest of the bundle.
+- **Linux adapter** (`streamcontroller/`): the StreamController plugin, x86-64 package builder,
+  and isolated Flatpak and mock-game smoke tests.
 - **Source tables** (repository root and `profiles/`): the actions, fields, art, presets, AI
   settings and deck profiles that code generation reads.
 - **Test tools**:
