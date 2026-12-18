@@ -7,6 +7,9 @@ license-file.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+streamcontroller-package = []
+
 # Both targets: the binary is what the Stream Deck app launches, the library is what `tests/` can
 # reach. Everything of substance lives in the library so the press path and the status key can be
 # driven from a test without a websocket.

@@ -272,6 +272,16 @@ impl Default for GlobalSettings {
 }
 
 impl GlobalSettings {
+    pub(crate) fn restrict_to_streamcontroller(&mut self) {
+        self.auto_profile_switch = false;
+        self.profile_on_launch = false;
+        self.passphrase_from_game = false;
+        self.remote_enabled = false;
+        if !is_loopback(&self.host) {
+            self.host = DEFAULT_HOST.to_owned();
+        }
+    }
+
     pub fn parse(settings: &Value) -> (Self, Vec<String>) {
         let mut parsed = GlobalSettings::default();
         let mut complaints = Vec::new();

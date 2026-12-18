@@ -56,10 +56,22 @@ impl ArtCache {
 
 static CACHE: ArtCache = ArtCache::new();
 
+#[cfg(target_os = "linux")]
+static HOST_ASSET_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub(crate) fn set_host_asset_dir(dir: PathBuf) {
+    let _ = HOST_ASSET_DIR.set(dir);
+}
+
 pub const PLUGIN_DIR_ENV: &str = "SC_STREAMDECK_PLUGIN_DIR";
 
 #[must_use]
 pub fn plugin_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = HOST_ASSET_DIR.get() {
+        return Some(dir.clone());
+    }
     if let Some(dir) = std::env::var_os(PLUGIN_DIR_ENV) {
         return Some(PathBuf::from(dir));
     }

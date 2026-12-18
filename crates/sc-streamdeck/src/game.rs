@@ -22,6 +22,12 @@ pub struct GameSupervisor {
     fast_until: Option<Instant>,
 }
 
+impl Drop for GameSupervisor {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 impl GameSupervisor {
     pub fn new(addr: impl Into<String>) -> Self {
         let (senders, receivers) = stream::channels();
@@ -78,6 +84,19 @@ impl GameSupervisor {
         }
         self.passphrase = passphrase;
         self.redial("the telemetry passphrase changed; redialling", logger);
+    }
+
+    pub(crate) fn configure(
+        &mut self,
+        addr: String,
+        passphrase: Option<Passphrase>,
+        logger: &Arc<Logger>,
+    ) {
+        if addr != self.addr || passphrase != self.passphrase {
+            self.addr = addr;
+            self.passphrase = passphrase;
+            self.redial("telemetry settings changed; redialling", logger);
+        }
     }
 
     /// Starts the task, or replaces any task not connected, retrying fast until `fast_until`.

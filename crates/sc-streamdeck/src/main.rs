@@ -10,7 +10,22 @@ use tokio::sync::mpsc::{channel, unbounded_channel};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let (args, extras) = PluginArgs::from_args_reporting_extras(std::env::args().skip(1))?;
+    let mut launch = std::env::args().skip(1).peekable();
+    if launch
+        .peek()
+        .is_some_and(|arg| arg == "--streamcontroller-stdio")
+    {
+        anyhow::ensure!(
+            launch.nth(1).is_none(),
+            "--streamcontroller-stdio takes no arguments"
+        );
+        #[cfg(target_os = "linux")]
+        return sc_streamdeck::streamcontroller::run().await;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("--streamcontroller-stdio requires Linux");
+    }
+
+    let (args, extras) = PluginArgs::from_args_reporting_extras(launch)?;
     let (sink, events) = sd_protocol::connect(&args).await?;
 
     let (out, queue) = unbounded_channel();

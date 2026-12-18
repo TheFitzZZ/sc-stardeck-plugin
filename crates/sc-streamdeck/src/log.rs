@@ -6,6 +6,8 @@ use parking_lot::Mutex;
 use sd_protocol::Outbound;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::outbound::ControlSender;
+
 /// How much to say, least to most verbose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LogLevel {
@@ -63,7 +65,7 @@ impl LogLevel {
 pub const LOG_LEVEL_ENV: &str = "SC_STREAMDECK_LOG";
 
 pub struct Logger {
-    out: UnboundedSender<Outbound>,
+    out: ControlSender,
     level: AtomicU8,
     pinned: Option<LogLevel>,
     last_error: Mutex<Option<String>>,
@@ -71,6 +73,10 @@ pub struct Logger {
 
 impl Logger {
     pub fn new(out: UnboundedSender<Outbound>) -> Self {
+        Self::with_sender(ControlSender::Elgato(out))
+    }
+
+    pub(crate) fn with_sender(out: ControlSender) -> Self {
         Self::build(
             out,
             std::env::var(LOG_LEVEL_ENV)
@@ -80,7 +86,7 @@ impl Logger {
         )
     }
 
-    fn build(out: UnboundedSender<Outbound>, pinned: Option<LogLevel>) -> Self {
+    fn build(out: ControlSender, pinned: Option<LogLevel>) -> Self {
         Self {
             out,
             level: AtomicU8::new(pinned.unwrap_or_default().as_u8()),
@@ -142,7 +148,7 @@ impl Logger {
         if !self.enabled(level) {
             return;
         }
-        let _ = self.out.send(Outbound::log_message(format!(
+        self.out.send(Outbound::log_message(format!(
             "{} {}",
             level.label(),
             message.into()
@@ -239,7 +245,7 @@ mod tests {
     #[test]
     fn a_pinned_level_survives_the_global_settings_that_arrive_after_startup() {
         let (tx, mut rx) = unbounded_channel();
-        let logger = Logger::build(tx, Some(LogLevel::Info));
+        let logger = Logger::build(ControlSender::Elgato(tx), Some(LogLevel::Info));
         assert_eq!(logger.pinned(), Some(LogLevel::Info));
 
         assert!(
@@ -260,7 +266,7 @@ mod tests {
                 .into_iter()
                 .map(|pinned| {
                     let (tx, mut rx) = unbounded_channel();
-                    let logger = Logger::build(tx, pinned);
+                    let logger = Logger::build(ControlSender::Elgato(tx), pinned);
 
                     logger.set_level(LogLevel::Error);
                     logger.warn("hmm");

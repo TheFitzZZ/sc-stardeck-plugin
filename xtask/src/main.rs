@@ -40,6 +40,12 @@ enum Command {
     /// Draw the plugin icon, category icon and Game key from the badge in `tools/brand/`.
     BrandArt,
 
+    /// Stage the runtime art and schemas for the Linux StreamController adapter.
+    StreamControllerAssets {
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
+
     /// Generate, build the Windows binary, and pack a `.streamDeckPlugin` that updates in place.
     Package {
         /// Where to write. Defaults to `dist/StarDeck.streamDeckPlugin`.
@@ -72,7 +78,29 @@ fn main() -> Result<()> {
             build_only,
         } => xtask::package::run(out, skip_build, build_only),
         Command::BrandArt => xtask::brand_art::run(),
+        Command::StreamControllerAssets { out } => streamcontroller_assets(&out),
     }
+}
+
+fn streamcontroller_assets(out: &std::path::Path) -> Result<()> {
+    let root = xtask::root();
+    for generated in xtask::generate::render()? {
+        if generated.relative_path == "manifest.json"
+            || generated.relative_path.starts_with("assistant/")
+        {
+            let path = out.join(generated.relative_path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, generated.contents)?;
+        }
+    }
+    xtask::art::placeholder::run(&root, out)?;
+    xtask::art::annunciator::run(&root, out)?;
+    xtask::assets::render_glyphs(&root, out)?;
+    xtask::art::action::run(&root, &xtask::assets::plan(&root, out)?)?;
+    xtask::icons::write(&root, out)?;
+    Ok(())
 }
 
 fn asset_art() -> Result<()> {

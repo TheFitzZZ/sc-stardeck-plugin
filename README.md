@@ -125,6 +125,10 @@ This repository holds everything needed to build, test and package StarDeck:
 
 ## Build from source
 
+For Linux **StreamController** (Flatpak), see [Flight Telemetry Deck](streamcontroller/README.md)
+for the separate native package and setup instructions. The instructions below are for Elgato's
+Stream Deck app.
+
 You can build StarDeck on Windows, or on Linux (WSL included). The plugin itself is a Windows
 program: on Linux, `cargo-xwin` cross-compiles it. The tests and `deckview` also run natively on
 Linux.

@@ -20,6 +20,32 @@ pub const SATURATION_WARN_AFTER: Duration = Duration::from_secs(2);
 
 pub const RENDER_QUEUE_DEPTH: usize = 8;
 
+#[derive(Clone)]
+pub(crate) enum ControlSender {
+    Elgato(mpsc::UnboundedSender<Outbound>),
+    #[cfg(target_os = "linux")]
+    StreamController(mpsc::Sender<Outbound>, Arc<Notify>),
+}
+
+impl ControlSender {
+    pub(crate) fn send(&self, command: Outbound) {
+        match self {
+            Self::Elgato(sender) => {
+                let _ = sender.send(command);
+            }
+            #[cfg(target_os = "linux")]
+            Self::StreamController(sender, overflow) => {
+                if matches!(
+                    sender.try_send(command),
+                    Err(mpsc::error::TrySendError::Full(_))
+                ) {
+                    overflow.notify_one();
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DrainClass {
     Flash,

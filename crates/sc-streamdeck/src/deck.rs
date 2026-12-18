@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use sc_telemetry_client::FrameReceiver;
 use sc_telemetry_proto::v1::TriggerableAction;
 use sd_protocol::outbound::SwitchToProfilePayload;
@@ -29,7 +29,7 @@ use crate::keys::encoder::{self, Effect, Gesture, Ignored};
 use crate::keys::game::key::Press as GameKeyPress;
 use crate::keys::{trigger, trigger::TriggerDispatcher, ActionKind, KeyInstance};
 use crate::log::Logger;
-use crate::outbound::Outbox;
+use crate::outbound::{ControlSender, Outbox};
 use crate::press::{PressAction, PressSettings};
 use crate::profiles::{Decision, InstallQueue, PlacedPage, ProfileSupervisor};
 use crate::render::trigger_face::PressEffect;
@@ -38,12 +38,16 @@ use crate::tick::RenderTick;
 
 #[derive(Clone)]
 pub struct DeckHandle {
-    out: UnboundedSender<Outbound>,
+    out: ControlSender,
     logger: Arc<Logger>,
 }
 
 impl DeckHandle {
     pub fn new(out: UnboundedSender<Outbound>, logger: Arc<Logger>) -> Self {
+        Self::with_sender(ControlSender::Elgato(out), logger)
+    }
+
+    pub(crate) fn with_sender(out: ControlSender, logger: Arc<Logger>) -> Self {
         Self { out, logger }
     }
 
@@ -52,7 +56,7 @@ impl DeckHandle {
     }
 
     pub fn send(&self, command: Outbound) {
-        let _ = self.out.send(command);
+        self.out.send(command);
     }
 
     pub fn show_ok(&self, context: &str) {
@@ -141,7 +145,8 @@ fn look_up(root: Option<PathBuf>, known: Option<(PathBuf, SystemTime)>) -> Looku
 }
 
 pub struct Plugin {
-    args: PluginArgs,
+    plugin_uuid: String,
+    streamcontroller: bool,
     deck: DeckHandle,
     keys: HashMap<String, KeyInstance>,
     game: GameSupervisor,
@@ -191,9 +196,6 @@ pub struct Plugin {
 
 impl Plugin {
     pub fn new(args: PluginArgs, deck: DeckHandle) -> Self {
-        let settings = GlobalSettings::default();
-        let game = GameSupervisor::new(settings.addr());
-
         let mut profiles = ProfileSupervisor::new();
         if let Ok(info) = args.parse_info() {
             for device in &info.devices {
@@ -202,13 +204,37 @@ impl Plugin {
                 }
             }
         }
+        Self::build(args.plugin_uuid, deck, profiles, false)
+    }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_streamcontroller(deck: DeckHandle) -> Self {
+        Self::build(
+            crate::PLUGIN_UUID.to_owned(),
+            deck,
+            ProfileSupervisor::new(),
+            true,
+        )
+    }
+
+    fn build(
+        plugin_uuid: String,
+        deck: DeckHandle,
+        profiles: ProfileSupervisor,
+        streamcontroller: bool,
+    ) -> Self {
+        let mut settings = GlobalSettings::default();
+        if streamcontroller {
+            settings.restrict_to_streamcontroller();
+        }
+        let game = GameSupervisor::new(settings.addr());
         let (lookup_tx, lookup_rx) = unbounded_channel();
 
         Self {
             frames: game.frame_receiver(),
             game,
-            args,
+            plugin_uuid,
+            streamcontroller,
             deck,
             keys: HashMap::new(),
             triggers: Arc::new(TriggerDispatcher::new()),
@@ -278,12 +304,20 @@ impl Plugin {
 
     pub fn request_global_settings(&self) {
         self.deck.send(Outbound::GetGlobalSettings {
-            context: self.args.plugin_uuid.clone(),
+            context: self.plugin_uuid.clone(),
             id: "startup".to_owned(),
         });
     }
 
-    pub async fn run(mut self, mut events: DeckStream) -> anyhow::Result<()> {
+    pub async fn run(self, events: DeckStream) -> anyhow::Result<()> {
+        self.run_events(events).await
+    }
+
+    pub(crate) async fn run_events(
+        mut self,
+        events: impl Stream<Item = Result<Message, impl std::fmt::Display>>,
+    ) -> anyhow::Result<()> {
+        futures_util::pin_mut!(events);
         let mut status_rx = self.game.status_receiver();
         let mut actions_rx = self.game.actions_receiver();
 
@@ -300,10 +334,15 @@ impl Plugin {
                 event = events.next() => {
                     match event {
                         None => {
-                            self.deck.logger().info("the Stream Deck app closed the connection");
+                            if !self.streamcontroller {
+                                self.deck.logger().info("the Stream Deck app closed the connection");
+                            }
                             break;
                         }
                         Some(Err(error)) => {
+                            if self.streamcontroller {
+                                return Err(anyhow::anyhow!("could not read a StreamController frame"));
+                            }
                             self.deck.logger().warn(format!("deck socket error: {error}"));
                             break;
                         }
@@ -459,6 +498,9 @@ impl Plugin {
     }
 
     fn send_switch(&self, switch: &crate::profiles::Switch) {
+        if self.streamcontroller {
+            return;
+        }
         self.deck.logger().debug(|| {
             format!(
                 "switching deck {} to profile `{}`, page {}",
@@ -466,7 +508,7 @@ impl Plugin {
             )
         });
         self.deck.send(Outbound::SwitchToProfile {
-            context: self.args.plugin_uuid.clone(),
+            context: self.plugin_uuid.clone(),
             device: switch.device.clone(),
             payload: SwitchToProfilePayload {
                 profile: crate::profiles::manifest_name(switch.profile),
@@ -476,10 +518,11 @@ impl Plugin {
     }
 
     fn on_inspector_message(&mut self, payload: &serde_json::Value) {
-        if payload
-            .get("install_profiles")
-            .and_then(serde_json::Value::as_bool)
-            != Some(true)
+        if self.streamcontroller
+            || payload
+                .get("install_profiles")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
         {
             return;
         }
@@ -544,18 +587,24 @@ impl Plugin {
             Err(error) => {
                 let name = event_name(raw).unwrap_or_else(|| "(unnamed)".to_owned());
                 if !self.on_unreadable_request(&name, raw) {
-                    self.deck
-                        .logger()
-                        .warn(format!("unreadable {name} event: {error}"));
+                    if self.streamcontroller {
+                        self.deck.logger().warn("unreadable StreamController event");
+                    } else {
+                        self.deck
+                            .logger()
+                            .warn(format!("unreadable {name} event: {error}"));
+                    }
                 }
                 return;
             }
         };
 
-        self.deck.logger().debug(|| describe(&event, raw));
+        if !self.streamcontroller {
+            self.deck.logger().debug(|| describe(&event, raw));
+        }
 
         // TODO(verify): encoder payloads are from Elgato's docs; logged raw at info until seen.
-        if encoder::is_encoder_surface(&event) {
+        if !self.streamcontroller && encoder::is_encoder_surface(&event) {
             self.deck
                 .logger()
                 .info(format!("<- encoder event, verbatim: {}", raw.trim()));
@@ -1079,13 +1128,24 @@ impl Plugin {
     }
 
     fn on_global_settings(&mut self, payload: &Settings) {
-        self.raw_globals = payload.as_object().cloned().unwrap_or_default();
+        if !self.streamcontroller {
+            self.raw_globals = payload.as_object().cloned().unwrap_or_default();
+        }
         let source_before = self.passphrase_source();
         let first = !self.settings_received;
         let from_game_before = self.settings.passphrase_from_game;
-        let (settings, complaints) = GlobalSettings::parse(payload);
-        for complaint in complaints {
-            self.deck.logger().warn(complaint);
+        let (mut settings, complaints) = GlobalSettings::parse(payload);
+        if self.streamcontroller {
+            settings.restrict_to_streamcontroller();
+            if !complaints.is_empty() {
+                self.deck
+                    .logger()
+                    .warn("ignoring invalid StreamController global settings");
+            }
+        } else {
+            for complaint in complaints {
+                self.deck.logger().warn(complaint);
+            }
         }
 
         if self.deck.logger().set_level(settings.log_level) {
@@ -1192,7 +1252,15 @@ impl Plugin {
             self.passphrase_poll = None;
             self.watched = None;
         }
-        self.apply_passphrase();
+        if self.streamcontroller {
+            self.game.configure(
+                addr.clone(),
+                self.settings.passphrase.clone(),
+                self.deck.logger(),
+            );
+        } else {
+            self.apply_passphrase();
+        }
         if self.passphrase_source() != source_before {
             self.push_to_inspectors();
         }
@@ -1208,10 +1276,15 @@ impl Plugin {
             self.deck
                 .logger()
                 .info(format!("telemetry endpoint is now {addr}"));
-            self.game.set_addr(addr, self.deck.logger());
+            if !self.streamcontroller {
+                self.game.set_addr(addr, self.deck.logger());
+            }
         }
         if std::mem::take(&mut self.pending_launch) {
             self.start_launch();
+        }
+        if self.streamcontroller && !self.keys.is_empty() {
+            self.start_game_task();
         }
     }
 
@@ -1400,6 +1473,9 @@ impl Plugin {
     }
 
     fn on_page_key(&mut self, context: &str, held: bool) {
+        if self.streamcontroller {
+            return;
+        }
         let Some(key) = self.keys.get(context) else {
             return;
         };
@@ -1463,6 +1539,9 @@ impl Plugin {
                             .press(&self.deck, self.game.channel(), &action, context);
                     }
                 }
+            }
+            PressAction::Keys(_) | PressAction::Invalid(_) if self.streamcontroller => {
+                self.deck.show_alert(context);
             }
             PressAction::Keys(shortcut) => {
                 let deck = self.deck.clone(); // clone: the blocking task outlives this borrow
@@ -1628,7 +1707,7 @@ impl Plugin {
     }
 
     fn on_application_launch(&mut self, application: &str) {
-        if self.process.launched(application) != Some(Edge::Launched) {
+        if self.streamcontroller || self.process.launched(application) != Some(Edge::Launched) {
             return;
         }
         if self.settings_received {
@@ -1771,7 +1850,7 @@ impl Plugin {
     }
 
     fn on_application_exit(&mut self, application: &str) {
-        if self.process.terminated(application) == Some(Edge::Exited) {
+        if !self.streamcontroller && self.process.terminated(application) == Some(Edge::Exited) {
             self.passphrase_poll = None;
             self.pending_launch = false;
         }
@@ -1787,6 +1866,9 @@ impl Plugin {
     }
 
     fn write_installed(&mut self) {
+        if self.streamcontroller {
+            return;
+        }
         let ids = self
             .profiles
             .installed()
@@ -1804,7 +1886,7 @@ impl Plugin {
             )
         });
         self.deck.send(Outbound::SetGlobalSettings {
-            context: self.args.plugin_uuid.clone(),
+            context: self.plugin_uuid.clone(),
             // clone: the map stays the base of the next write
             payload: serde_json::Value::Object(self.raw_globals.clone()),
         });
@@ -1823,7 +1905,7 @@ impl Plugin {
     }
 
     fn start_game_task(&mut self) {
-        if self.game.is_running() {
+        if self.game.is_running() || (self.streamcontroller && !self.settings_received) {
             return;
         }
         if !self.settings_received {

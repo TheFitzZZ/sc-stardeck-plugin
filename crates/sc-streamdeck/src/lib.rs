@@ -28,6 +28,8 @@ pub mod profiles;
 pub mod render;
 pub mod settings;
 pub mod stale;
+#[cfg(target_os = "linux")]
+pub mod streamcontroller;
 pub mod style;
 pub mod switching;
 pub mod tick;

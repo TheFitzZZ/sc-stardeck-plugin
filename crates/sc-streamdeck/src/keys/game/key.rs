@@ -26,7 +26,12 @@ pub mod effect_keys {
     pub const OFFLINE: &str = "status_fx_offline";
 }
 
+#[cfg(not(feature = "streamcontroller-package"))]
 const EMBLEM: &str = include_str!("../../../../../tools/brand/stardeck_emblem.svg");
+#[cfg(feature = "streamcontroller-package")]
+const EMBLEM: &str = r#"<svg viewBox="0 0 96 96">
+<path d="M8 49h17l10-17 13 32 12-24 8 9h20" fill="none" stroke="currentColor"
+ stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 /// Ticks for one lap of the running border: 2.4 s.
 pub const LAP_STEPS: u64 = 32;
